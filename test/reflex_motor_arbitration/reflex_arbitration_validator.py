@@ -11,8 +11,8 @@ def logic(AVOID_L, AVOID_R, APP_L, APP_R):
     APP_ANY   = APP_L or APP_R
 
     # Avoid direction terms
-    DIR_L_avoid = AVOID_R and not AVOID_L
-    DIR_R_avoid = AVOID_L and not AVOID_R
+    DIR_L_avoid = AVOID_L and not AVOID_R
+    DIR_R_avoid = AVOID_R and not AVOID_L
 
     # Approach direction terms
     DIR_L_app = APP_R
@@ -37,9 +37,9 @@ def expected(AVOID_L, AVOID_R, APP_L, APP_R):
         if AVOID_L and AVOID_R:
             return True, 0, True, 0      # back away
         elif AVOID_L:
-            return True, 0, True, 1      # turn right
+            return True, 1, True, 0      # turn right
         else:
-            return True, 1, True, 0      # turn left
+            return True, 0, True, 1      # turn left
 
     if APP_L or APP_R:
         # Approach behavior
