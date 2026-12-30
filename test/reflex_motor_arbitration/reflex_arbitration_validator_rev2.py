@@ -8,12 +8,15 @@
 Source: Project Note, Reflex Shield Rev 2 Requirements (5 October 2026).
 Section 6 supplies the equations, Section 5 the requirement IDs.
 
-One deliberate difference: the avoid terms in RFX_PH_L and RFX_PH_R are swapped
-(David Such, 27 December 2026). As published in that note, avoid on one side
-turned the robot towards that side. Use --as-published to test the note's text.
+Two deliberate differences from that version. First, the avoid terms in
+RFX_PH_L and RFX_PH_R are swapped (David Such, 27 December 2026). As published
+in that note, avoid on one side turned the robot towards that side. Use
+--as-published to test the note's avoid mapping. Second, RUN is added for the manual stop (27 December 2026):
+with RUN low both motor groups brake, whatever else is asserted.
 
 This checks equations, not a circuit. It says nothing about gate delays,
-glitches, monostable timing, sensors or drivers. INS-3 tests the hardware.
+glitches, monostable timing, the RUN latch, driver sleep, sensors or drivers.
+INS-3 tests the hardware.
 
     python3 reflex_arbitration_validator_rev2.py                 checks
     python3 reflex_arbitration_validator_rev2.py --mutants       checks, then fault seeding
@@ -30,16 +33,18 @@ from itertools import product
 # Every signal that enters the arbitration from outside. FREEZE_NERVE is the
 # ORed "freeze-class nerve requests" term. BRAKE_WIN is treated as a free input,
 # so all combinations of cliff and brake window are covered, whatever the
-# monostable does.
+# monostable does. RUN is the output of the manual stop latch, also a free input:
+# the latch itself has memory and is not modelled here.
 INPUTS = [
     "CLIFF_FL", "CLIFF_FR", "BRAKE_WIN", "FREEZE_NERVE",
     "AVOID_L_REQ", "AVOID_R_REQ", "APP_L_REQ", "APP_R_REQ",
     "PWM_HW", "MCU_EN_L", "MCU_PH_L", "MCU_EN_R", "MCU_PH_R",
-    "SHIELD_EN", "APP_EN",
+    "SHIELD_EN", "APP_EN", "RUN",
 ]
 
 # Section 6, in the note's own notation, with the per-group block written out.
 # RFX_PH_L and RFX_PH_R differ from the note of 5 October 2026: see AS_PUBLISHED.
+# RUN gates the selector outputs, so it also acts with SHIELD_EN removed.
 # PH = 1 forward, PH = 0 reverse, EN = 0 brake.
 EQUATIONS = {
     "CLIFF_ACTIVE": "CLIFF_FL OR CLIFF_FR",
@@ -52,10 +57,10 @@ EQUATIONS = {
     "RFX_EN":       "PWM_HW AND NOT(FREEZE_REQ) AND MOVE_ANY",
     "RFX_PH_L":     "(AVOID_L_REQ AND NOT AVOID_R_REQ) OR (NOT AVOID_ANY AND APP_ANY AND APP_R_REQ)",
     "RFX_PH_R":     "(AVOID_R_REQ AND NOT AVOID_L_REQ) OR (NOT AVOID_ANY AND APP_ANY AND APP_L_REQ)",
-    "EN_PRE_L":     "RFX_EN if REFLEX_ACT else MCU_EN_L",
-    "EN_PRE_R":     "RFX_EN if REFLEX_ACT else MCU_EN_R",
-    "PH_L":         "RFX_PH_L if REFLEX_ACT else MCU_PH_L",
-    "PH_R":         "RFX_PH_R if REFLEX_ACT else MCU_PH_R",
+    "EN_PRE_L":     "RUN AND (RFX_EN if REFLEX_ACT else MCU_EN_L)",
+    "EN_PRE_R":     "RUN AND (RFX_EN if REFLEX_ACT else MCU_EN_R)",
+    "PH_L":         "RUN AND (RFX_PH_L if REFLEX_ACT else MCU_PH_L)",
+    "PH_R":         "RUN AND (RFX_PH_R if REFLEX_ACT else MCU_PH_R)",
     "EN_L":         "EN_PRE_L AND NOT(SHIELD_EN AND FWD_INHIBIT AND PH_L)",
     "EN_R":         "EN_PRE_R AND NOT(SHIELD_EN AND FWD_INHIBIT AND PH_R)",
 }
@@ -126,6 +131,8 @@ APP_TABLE   = {(1, 0): ("rev", "fwd"), (0, 1): ("fwd", "rev"), (1, 1): ("fwd", "
 
 def reference(n, avoid_table):
     """Priority list from Section 4, written as behaviour, not as equations."""
+    if not n.RUN:
+        return "brake", "brake"
     controller = (motion(n.MCU_EN_L, n.MCU_PH_L), motion(n.MCU_EN_R, n.MCU_PH_R))
     if not n.SHIELD_EN:
         return controller
@@ -151,10 +158,10 @@ Check = namedtuple("Check", "id reqs text when test")
 def requirement_checks(avoid_table):
     return [
         Check("R1", "ARC-1", "No reflex, no interlock: controller commands pass unmodified",
-              lambda n, t: n.SHIELD_EN and not reflex(n) and not inhibit(n),
+              lambda n, t: n.RUN and n.SHIELD_EN and not reflex(n) and not inhibit(n),
               lambda n, t: outputs(n) == commands(n)),
         Check("R2", "ARC-1, Sec 4", "Interlock only: reverse passes, forward brakes",
-              lambda n, t: n.SHIELD_EN and not reflex(n) and inhibit(n),
+              lambda n, t: n.RUN and n.SHIELD_EN and not reflex(n) and inhibit(n),
               lambda n, t: motors(n) == tuple(
                   "brake" if m == "fwd" else m for m in
                   (motion(n.MCU_EN_L, n.MCU_PH_L), motion(n.MCU_EN_R, n.MCU_PH_R)))),
@@ -169,7 +176,7 @@ def requirement_checks(avoid_table):
               lambda n, t: n.SHIELD_EN and freeze(n),
               lambda n, t: motors(n) == ("brake", "brake")),
         Check("R6", "ARC-4", "Shield jumper removed: controller has direct command",
-              lambda n, t: not n.SHIELD_EN,
+              lambda n, t: n.RUN and not n.SHIELD_EN,
               lambda n, t: outputs(n) == commands(n)),
         Check("R7", "ARC-6", "APP_EN removed: approach requests change nothing",
               lambda n, t: not n.APP_EN,
@@ -178,11 +185,11 @@ def requirement_checks(avoid_table):
               lambda n, t: n.SHIELD_EN and avoid(n),
               lambda n, t: outputs(n) == outputs(with_inputs(t, n, APP_L_REQ=0, APP_R_REQ=0))),
         Check("R9", "LOG-1, DRV-6", "Avoid drives its mapped directions at the hardware PWM",
-              lambda n, t: n.SHIELD_EN and avoid(n) and not freeze(n) and not inhibit(n),
+              lambda n, t: n.RUN and n.SHIELD_EN and avoid(n) and not freeze(n) and not inhibit(n),
               lambda n, t: motors(n) == (avoid_table[n.AVOID_L_REQ, n.AVOID_R_REQ]
                                          if n.PWM_HW else ("brake", "brake"))),
         Check("R10", "LOG-1, DRV-6", "Approach drives its mapped directions at the hardware PWM",
-              lambda n, t: n.SHIELD_EN and approach(n) and not avoid(n)
+              lambda n, t: n.RUN and n.SHIELD_EN and approach(n) and not avoid(n)
                            and not freeze(n) and not inhibit(n),
               lambda n, t: motors(n) == (APP_TABLE[n.APP_L_REQ, n.APP_R_REQ]
                                          if n.PWM_HW else ("brake", "brake"))),
@@ -193,22 +200,25 @@ def requirement_checks(avoid_table):
               lambda n, t: True,
               lambda n, t: (n.REFLEX_ACT == int(bool(n.SHIELD_EN and reflex(n)))
                             and n.FWD_INHIBIT == int(bool(inhibit(n))))),
+        Check("R13", "DRV-7, ARC-3, ARC-4", "Manual stop: both groups brake, shield jumper fitted or not",
+              lambda n, t: not n.RUN,
+              lambda n, t: motors(n) == ("brake", "brake")),
     ]
 
 
 # Physical sense of the steering, from the driver convention PH = 1 forward.
 STEERING_CHECKS = [
     Check("S1", "Steering intent", "Approach on one side turns the robot towards that side",
-          lambda n, t: n.SHIELD_EN and n.PWM_HW and not freeze(n) and not avoid(n)
+          lambda n, t: n.RUN and n.SHIELD_EN and n.PWM_HW and not freeze(n) and not avoid(n)
                        and n.APP_EN and n.APP_L_REQ != n.APP_R_REQ,
           lambda n, t: yaw(motors(n)) == (1 if n.APP_L_REQ else -1)),
     Check("S2", "Steering intent", "Avoid on one side turns the robot away from that side",
-          lambda n, t: n.SHIELD_EN and n.PWM_HW and not freeze(n)
+          lambda n, t: n.RUN and n.SHIELD_EN and n.PWM_HW and not freeze(n)
                        and n.AVOID_L_REQ != n.AVOID_R_REQ,
           lambda n, t: yaw(motors(n)) == (-1 if n.AVOID_L_REQ else 1)),
     # Holds whichever way the motors are wired, so S3 needs no sign convention.
     Check("S3", "Steering intent", "Avoid and approach on the same side give different motion",
-          lambda n, t: n.SHIELD_EN and n.PWM_HW and n.APP_EN and not freeze(n)
+          lambda n, t: n.RUN and n.SHIELD_EN and n.PWM_HW and n.APP_EN and not freeze(n)
                        and n.AVOID_L_REQ != n.AVOID_R_REQ
                        and not n.APP_L_REQ and not n.APP_R_REQ,
           lambda n, t: motors(n) != motors(with_inputs(
@@ -220,6 +230,8 @@ STEERING_CHECKS = [
 def section6_checks(avoid_table):
     """The six properties listed in Section 6. They read intermediate nets.
 
+    P3 to P6 apply only while RUN is high.
+
     P4 uses the avoid mapping under test, as the note's own property does."""
     ph = {"fwd": 1, "rev": 0}
     return [
@@ -230,17 +242,17 @@ def section6_checks(avoid_table):
               lambda n, t: n.SHIELD_EN and n.FREEZE_REQ,
               lambda n, t: not n.EN_L and not n.EN_R),
         Check("P3", "Sec 6", "Shield disabled: outputs equal controller commands",
-              lambda n, t: not n.SHIELD_EN,
+              lambda n, t: n.RUN and not n.SHIELD_EN,
               lambda n, t: outputs(n) == commands(n)),
         Check("P4", "Sec 6", "Avoid, no freeze: direction follows the avoid mapping",
-              lambda n, t: n.SHIELD_EN and avoid(n) and not n.FREEZE_REQ,
+              lambda n, t: n.RUN and n.SHIELD_EN and avoid(n) and not n.FREEZE_REQ,
               lambda n, t: (n.PH_L, n.PH_R) == tuple(
                   ph[m] for m in avoid_table[n.AVOID_L_REQ, n.AVOID_R_REQ])),
         Check("P5", "Sec 6", "Both avoids, no freeze: both reverse at the hardware PWM",
-              lambda n, t: n.SHIELD_EN and n.AVOID_L_REQ and n.AVOID_R_REQ and not n.FREEZE_REQ,
+              lambda n, t: n.RUN and n.SHIELD_EN and n.AVOID_L_REQ and n.AVOID_R_REQ and not n.FREEZE_REQ,
               lambda n, t: outputs(n) == (n.PWM_HW, 0, n.PWM_HW, 0)),
         Check("P6", "Sec 6", "No reflex, no interlock: outputs equal controller commands",
-              lambda n, t: not n.REFLEX_ACT and not n.FWD_INHIBIT,
+              lambda n, t: n.RUN and not n.REFLEX_ACT and not n.FWD_INHIBIT,
               lambda n, t: outputs(n) == commands(n)),
     ]
 
@@ -323,9 +335,9 @@ def fault_seeding(equations, avoid_table):
     print(f"\nFault seeding: {total} single faults")
     print(f"  {harmless} change neither motor behaviour nor status lines, so nothing can catch them")
     print(f"  {real} change behaviour")
-    print(f"  Requirement checks R1 to R12 caught {by_full} of {real}")
+    print(f"  Requirement checks R1 to R13 caught {by_full} of {real}")
     print(f"  Section 6 properties P1 to P6 caught {by_six} of {real}")
-    for title, names in (("R1 to R12", missed_full), ("P1 to P6", missed_six)):
+    for title, names in (("R1 to R13", missed_full), ("P1 to P6", missed_six)):
         if names:
             print(f"\n  Missed by {title}:")
             for name in names:
